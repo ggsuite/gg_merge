@@ -12,7 +12,7 @@ dependencies:
   gg_console_colors: ^2.5.0
   gg_git: ^4.9.0
   gg_is_flutter: ^2.3.0
-  gg_lang: ^0.8.4
+  gg_lang: ^0.9.0
   gg_log: ^1.2.0
   gg_process: ^1.5.0
   gg_status_printer: ^1.6.4
