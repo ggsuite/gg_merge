@@ -16,6 +16,7 @@ import 'package:gg_status_printer/gg_status_printer.dart';
 
 import '../util/azure_urls.dart';
 import '../util/command_helpers.dart';
+import '../util/manual_merge.dart';
 
 /// Polls the pull request of the current branch until it has been merged.
 ///
@@ -43,11 +44,15 @@ class WaitForMerge extends DirCommand<bool> {
     this._processWrapper = const GgProcessWrapper(),
     this._pollInterval = const Duration(seconds: 15),
     Future<void> Function(Duration)? delay,
+    this.onManualMerge,
     super.name = 'wait-for-merge',
     super.description = 'Wait until the pull request is merged',
   }) : _delay = delay ?? Future<void>.delayed;
 
   final GgProcessWrapper _processWrapper;
+
+  /// Learns about the pull request this wait asks the user to merge.
+  final OnManualMerge? onManualMerge;
   final Duration _pollInterval;
   final Future<void> Function(Duration) _delay;
 
@@ -140,9 +145,10 @@ class WaitForMerge extends DirCommand<bool> {
 
   /// Names the pull request of [branch] and points to its web page.
   ///
-  /// Without [autoMerge] the merge is the user's job, so this asks for it.
-  /// An auto-merge pull request completes on its own — then the url is
-  /// reported and nothing is asked, because there is nothing to do.
+  /// Without [autoMerge] the merge is the user's job, so this asks for it —
+  /// in the log and through the `onManualMerge` callback. An auto-merge pull
+  /// request completes on its own — then the url is reported and nothing is
+  /// asked, because there is nothing to do.
   ///
   /// Called once per wait, not on every poll: gg has no way to speed the
   /// merge up, so repeating the same line with every poll only buries the
@@ -156,6 +162,12 @@ class WaitForMerge extends DirCommand<bool> {
           ? '${cDetail('Pull request:')} $target'
           : '${cAction('Please open and merge ')}$target',
     );
+    if (!autoMerge) {
+      onManualMerge?.call((
+        url: url != null && url.isNotEmpty ? url : null,
+        reason: 'the pull request has no auto-merge',
+      ));
+    }
   }
 
   // ...........................................................................

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Report pull requests that need a manual merge
+
+MergeGit, DoMerge and WaitForMerge take an onManualMerge callback
+It gets the url and the reason of every pull request that does not merge on its own
+A rejected Azure DevOps auto-complete is now logged with its reason
+The reason is the first ERROR: line of stderr, the GitHub url the last line gh prints
+DoMerge exposes its MergeGit, MergeGit and WaitForMerge their onManualMerge
+
 ## 3.10.1 - 2026-12-02
 
 ### Changed

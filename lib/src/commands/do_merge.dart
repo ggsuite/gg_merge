@@ -25,11 +25,15 @@ class DoMerge extends DirCommand<bool> {
     CanMerge? canMerge,
     MergeGit? mergeGit,
     LocalMerge? localMerge,
+    OnManualMerge? onManualMerge,
     super.name = 'do-merge',
     super.description = 'Merge the feature branch via pull request or local',
     // coverage:ignore-start
   }) : _canMerge = canMerge ?? CanMerge(ggLog: ggLog),
-       _mergeGit = mergeGit ?? MergeGit(ggLog: ggLog),
+       // onManualMerge reaches the pull request this command creates; a
+       // given mergeGit brings its own.
+       _mergeGit =
+           mergeGit ?? MergeGit(ggLog: ggLog, onManualMerge: onManualMerge),
        _localMerge = localMerge ?? LocalMerge(ggLog: ggLog) {
     // coverage:ignore-end
     _addArgs();
@@ -37,6 +41,9 @@ class DoMerge extends DirCommand<bool> {
 
   final CanMerge _canMerge;
   final MergeGit _mergeGit;
+
+  /// The [MergeGit] this command creates pull requests with.
+  MergeGit get mergeGit => _mergeGit;
   final LocalMerge _localMerge;
 
   String? get _messageOption => argResults?['message'] as String?;

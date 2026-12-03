@@ -10,6 +10,7 @@ import 'package:gg_merge/src/commands/do_merge.dart';
 import 'package:gg_merge/src/commands/can_merge.dart';
 import 'package:gg_merge/src/commands/merge_git.dart';
 import 'package:gg_merge/src/commands/local_merge.dart';
+import 'package:gg_merge/src/util/manual_merge.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
 
@@ -35,6 +36,22 @@ void main() {
       messages.clear();
     });
     tearDown(() async => d.delete(recursive: true));
+
+    test('hands onManualMerge to the MergeGit it creates', () {
+      void onManualMerge(ManualMerge merge) {}
+      final doMerge = DoMerge(ggLog: ggLog, onManualMerge: onManualMerge);
+      expect(doMerge.mergeGit.onManualMerge, same(onManualMerge));
+
+      final given = _MockMergeGit();
+      expect(
+        DoMerge(
+          ggLog: ggLog,
+          mergeGit: given,
+          onManualMerge: onManualMerge,
+        ).mergeGit,
+        same(given),
+      );
+    });
 
     test('calls CanMerge then MergeGit with automerge', () async {
       final canMerge = _MockCanMerge();

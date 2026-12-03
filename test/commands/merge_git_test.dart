@@ -9,6 +9,7 @@ import 'package:gg_git/gg_git.dart' show GitRetry;
 import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
 import 'package:gg_merge/src/commands/merge_git.dart';
+import 'package:gg_merge/src/util/manual_merge.dart';
 import 'package:gg_merge/src/util/request_limit.dart';
 
 import '../helpers.dart';
@@ -597,6 +598,116 @@ void main() {
         );
         expect(messages, hasLength(1));
       });
+
+      group('onManualMerge', () {
+        final merges = <ManualMerge>[];
+        late MergeGit reporting;
+
+        setUp(() {
+          merges.clear();
+          reporting = MergeGit(
+            ggLog: ggLog,
+            processWrapper: processWrapper,
+            onManualMerge: merges.add,
+          );
+          stubOriginUrl('https://github.com/me/repo.git');
+          stubCurrentBranch('feature');
+          stubGh([
+            'pr',
+            'create',
+            '--fill',
+            '--web=false',
+          ], ProcessResult(0, 0, 'https://github.com/me/repo/pull/7\n', ''));
+        });
+
+        void stubOpenPr(String json) => stubGh([
+          'pr',
+          'list',
+          '--head',
+          'feature',
+          '--state',
+          'open',
+          '--json',
+          'url',
+          '--limit',
+          '1',
+        ], ProcessResult(0, 0, json, ''));
+
+        void stubAutoMerge(ProcessResult result) => stubGh([
+          'pr',
+          'merge',
+          '--auto',
+          '--squash',
+          '--delete-branch',
+        ], result);
+
+        test('gets the new pull request when auto-merge is rejected', () async {
+          stubOpenPr('[]');
+          stubAutoMerge(ProcessResult(1, 1, '', 'auto-merge disabled\nx'));
+
+          await reporting.get(directory: d, ggLog: ggLog, automerge: true);
+
+          expect(merges, [
+            (
+              url: 'https://github.com/me/repo/pull/7',
+              reason: 'auto-merge is not available: auto-merge disabled',
+            ),
+          ]);
+        });
+
+        test('takes the url from the last line gh prints', () async {
+          stubOpenPr('[]');
+          stubGh(
+            ['pr', 'create', '--fill', '--web=false'],
+            ProcessResult(
+              0,
+              0,
+              'A new release of gh is available\n'
+                  'https://github.com/me/repo/pull/9\n\n',
+              '',
+            ),
+          );
+          stubAutoMerge(ProcessResult(1, 1, '', 'auto-merge disabled'));
+
+          await reporting.get(directory: d, ggLog: ggLog, automerge: true);
+
+          expect(merges.single.url, 'https://github.com/me/repo/pull/9');
+        });
+
+        test(
+          'gets the reused pull request when auto-merge is rejected',
+          () async {
+            stubOpenPr('[{"url":"https://github.com/me/repo/pull/3"}]');
+            stubAutoMerge(ProcessResult(1, 1, '', 'auto-merge disabled'));
+
+            await reporting.get(directory: d, ggLog: ggLog, automerge: true);
+
+            expect(merges.single.url, 'https://github.com/me/repo/pull/3');
+          },
+        );
+
+        test('gets no url when gh printed none', () async {
+          stubOpenPr('[{"url":""}]');
+          stubAutoMerge(ProcessResult(1, 1, '', 'auto-merge disabled'));
+
+          await reporting.get(directory: d, ggLog: ggLog, automerge: true);
+
+          expect(merges.single.url, isNull);
+        });
+
+        test(
+          'gets nothing while auto-merge works or is not asked for',
+          () async {
+            stubOpenPr('[]');
+            stubAutoMerge(ProcessResult(0, 0, '', ''));
+
+            await reporting.get(directory: d, ggLog: ggLog, automerge: true);
+            await reporting.get(directory: d, ggLog: ggLog, automerge: false);
+
+            expect(merges, isEmpty);
+          },
+        );
+      });
     });
 
     // .........................................................................
@@ -697,7 +808,17 @@ void main() {
             automerge: true,
           );
           expect(result, isTrue);
-          expect(messages.any((m) => m.contains('auto-complete')), isFalse);
+          // Not an error, but the user has to know that the merge is theirs.
+          expect(
+            messages,
+            contains(
+              contains(
+                'Auto-complete is not available: '
+                'Merge strategy is not alowed by policy\n'
+                'Complete the pull request manually once its policies pass.',
+              ),
+            ),
+          );
         },
       );
 
@@ -805,7 +926,7 @@ void main() {
           'list',
           ProcessResult(0, 0, '[{"pullRequestId":42,"status":"active"}]', ''),
         );
-        stubAz('update', ProcessResult(2, 2, '', 'update-fail'));
+        stubAz('update', ProcessResult(2, 2, '', 'update-fail\nmore details'));
 
         final result = await mergeGit.get(
           directory: d,
@@ -813,26 +934,161 @@ void main() {
           automerge: true,
         );
         expect(result, isTrue);
-        expect(messages.any((m) => m.contains('update-fail')), isFalse);
+        expect(
+          messages,
+          contains(contains('Auto-complete is not available: update-fail\n')),
+        );
+        expect(messages.any((m) => m.contains('more details')), isFalse);
+      });
+
+      test('names the exit code when az gives no reason', () async {
+        stubOriginUrl('https://dev.azure.com/xyz');
+        stubCurrentBranch('feature');
+        stubAz(
+          'list',
+          ProcessResult(0, 0, '[{"pullRequestId":42,"status":"active"}]', ''),
+        );
+        stubAz('update', ProcessResult(2, 2, '', ''));
+
+        await mergeGit.get(directory: d, ggLog: ggLog, automerge: true);
+
+        expect(
+          messages,
+          contains(contains('Auto-complete is not available: it ended with 2')),
+        );
+      });
+
+      test('names the error az gives after its warnings', () async {
+        stubOriginUrl('https://dev.azure.com/xyz');
+        stubCurrentBranch('feature');
+        stubAz(
+          'list',
+          ProcessResult(0, 0, '[{"pullRequestId":42,"status":"active"}]', ''),
+        );
+        stubAz(
+          'update',
+          ProcessResult(
+            1,
+            1,
+            '',
+            'WARNING: This command is in preview.\n'
+                'ERROR: The policy forbids squash.\n',
+          ),
+        );
+
+        await mergeGit.get(directory: d, ggLog: ggLog, automerge: true);
+
+        expect(
+          messages,
+          contains(
+            contains(
+              'Auto-complete is not available: '
+              'ERROR: The policy forbids squash.',
+            ),
+          ),
+        );
+      });
+
+      group('onManualMerge', () {
+        final merges = <ManualMerge>[];
+        late MergeGit reporting;
+        const pr =
+            '{"pullRequestId":42,"repository":{"name":"r",'
+            '"project":{"name":"p"},'
+            '"url":"https://dev.azure.com/o/123/_apis/git/repositories/9"}}';
+
+        setUp(() {
+          merges.clear();
+          reporting = MergeGit(
+            ggLog: ggLog,
+            processWrapper: processWrapper,
+            onManualMerge: merges.add,
+          );
+          stubOriginUrl('https://dev.azure.com/o/p/_git/r');
+          stubCurrentBranch('feature');
+        });
+
+        test('gets the reused pull request when auto-complete fails', () async {
+          stubAz('list', ProcessResult(0, 0, '[$pr]', ''));
+          stubAz('update', ProcessResult(1, 1, '', 'policy says no'));
+
+          await reporting.get(directory: d, ggLog: ggLog, automerge: true);
+
+          expect(merges, [
+            (
+              url: 'https://dev.azure.com/o/p/_git/r/pullrequest/42',
+              reason: 'auto-complete is not available: policy says no',
+            ),
+          ]);
+        });
+
+        test('gets the new pull request when auto-complete fails', () async {
+          stubAz('list', ProcessResult(0, 0, '[]', ''));
+          stubAz('create', ProcessResult(0, 0, pr, ''));
+          stubAz('update', ProcessResult(1, 1, '', 'policy says no'));
+
+          await reporting.get(directory: d, ggLog: ggLog, automerge: true);
+
+          expect(
+            merges.single.url,
+            'https://dev.azure.com/o/p/_git/r/pullrequest/42',
+          );
+        });
+
+        test('gets nothing while auto-complete works or is not asked '
+            'for', () async {
+          stubAz('list', ProcessResult(0, 0, '[$pr]', ''));
+          stubAz('update', ProcessResult(0, 0, '', ''));
+
+          await reporting.get(directory: d, ggLog: ggLog, automerge: true);
+          await reporting.get(directory: d, ggLog: ggLog, automerge: false);
+
+          expect(merges, isEmpty);
+        });
       });
 
       test(
         'skips auto-complete when the created PR id cannot be determined',
         () async {
+          final merges = <ManualMerge>[];
+          final reporting = MergeGit(
+            ggLog: ggLog,
+            processWrapper: processWrapper,
+            onManualMerge: merges.add,
+          );
           for (final stdout in ['', 'not-json', '{"other":1}']) {
             messages.clear();
+            merges.clear();
             stubOriginUrl('https://dev.azure.com/you/project');
             stubCurrentBranch('feature');
             stubAz('list', ProcessResult(0, 0, '[]', ''));
             stubAz('create', ProcessResult(0, 0, stdout, ''));
 
-            final result = await mergeGit.get(
+            final result = await reporting.get(
               directory: d,
               ggLog: ggLog,
               automerge: true,
             );
             expect(result, isTrue);
-            expect(messages.any((m) => m.contains('pull request id')), isFalse);
+            // The pull request stays open without auto-complete: the merge
+            // is the user's.
+            expect(
+              messages,
+              contains(
+                contains(
+                  'Auto-complete is not available: '
+                  'the id of the new pull request could not be read',
+                ),
+              ),
+            );
+            expect(merges, [
+              (
+                url: null,
+                reason:
+                    'auto-complete is not available: '
+                    'the id of the new pull request could not be read',
+              ),
+            ]);
             verifyNever(
               () => processWrapper.run(
                 'az',

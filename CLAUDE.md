@@ -54,6 +54,16 @@ client away for a while when it sends too many (HTTP 429, GitHub's
 wait of a minute, doubled with every retry. Any other failure is reported
 at once, as before.
 
+# Pull requests that need a manual merge
+
+A rejected auto-merge (GitHub) or auto-complete (Azure DevOps, also an
+unreadable pull request id) is no error: the pull request stays open, a
+warning names the reason (the first `ERROR:` line of stderr, else its first
+line) and the optional `onManualMerge` callback gets a `ManualMerge` (url or
+null, reason). `DoMerge` hands it to the `MergeGit` it creates;
+`WaitForMerge` calls it when it asks to merge a pull request without
+auto-merge. Callers use it instead of parsing the log.
+
 So that it does not come to that, `MergeGit` counts the pull requests it
 creates: `RequestLimit` (`lib/src/util/request_limit.dart`) lets a request
 start only while fewer than so many started within a length of time —
