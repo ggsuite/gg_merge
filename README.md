@@ -25,3 +25,22 @@ pull request as soon as it cannot merge without help:
 
 The reason has to show in three polls in a row, so a state left over from
 the commit before a push does not end the wait.
+
+## Pull requests that need a manual merge
+
+When the provider rejects auto-merge (GitHub) or auto-complete (Azure
+DevOps), the pull request stays open and the log asks to merge it by hand.
+A program that runs the merge learns about it through `onManualMerge`,
+without reading the log:
+
+```dart
+final mergeGit = MergeGit(
+  ggLog: print,
+  onManualMerge: (merge) => print('${merge.url}: ${merge.reason}'),
+);
+```
+
+`MergeGit`, `DoMerge` and `WaitForMerge` take the callback. It gets a
+`ManualMerge` with the `url` of the pull request (null when the provider
+names none) and the `reason`. `WaitForMerge` calls it when it waits for a
+pull request without auto-merge.

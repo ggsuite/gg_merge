@@ -14,7 +14,7 @@
   // 1-3 bullet points: the problem space.
   "domain": [
     "merge preconditions: CanMerge, UpdateProjectGit, IsBehindMain, IsAheadMain, HasLocalReferences, HasGitReferences",
-    "pull requests: MergeGit (gh, az; reuse, auto-merge, retry after a rate limit), RequestLimit (80 new pull requests a minute, 500 an hour), WaitForMerge (fails on conflicts, BEHIND, failed required checks / build+status policies)",
+    "pull requests: MergeGit (gh, az; reuse, auto-merge, retry after a rate limit), RequestLimit (80 new pull requests a minute, 500 an hour), WaitForMerge (fails on conflicts, BEHIND, failed required checks / build+status policies); onManualMerge callback (url, reason) for every pull request that does not merge on its own",
     "merging: DoMerge, LocalMerge (squash)",
   ],
 
@@ -35,7 +35,8 @@
     // "<repo-b>": "why / API"
     "usedBy": {
       "gg_one_merge": "CanMerge, MergeGit, WaitForMerge, LocalMerge behind the merge flow and CreatePullRequest",
-      "gg_one_do_publish": "merge step of a publish",
+      "gg_one_do_publish": "merge step of a publish; OnManualMerge",
+      "gg_multi_maintain": "ManualMerge, OnManualMerge types",
     },
   },
 }

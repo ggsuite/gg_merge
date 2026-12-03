@@ -19,4 +19,5 @@ export 'src/commands/local_merge.dart';
 export 'src/commands/wait_for_merge.dart';
 export 'src/util/command_helpers.dart';
 export 'src/util/azure_urls.dart';
+export 'src/util/manual_merge.dart';
 export 'src/util/request_limit.dart';

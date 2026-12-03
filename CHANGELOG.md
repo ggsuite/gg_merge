@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.11.0 - 2026-12-03
+
+### Added
+
+- Add the blog post of the change
+
+### Changed
+
+- Report pull requests that need a manual merge
+
 ## 3.10.1 - 2026-12-02
 
 ### Changed

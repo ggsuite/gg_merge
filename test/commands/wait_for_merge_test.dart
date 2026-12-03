@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
 import 'package:gg_merge/src/commands/wait_for_merge.dart';
+import 'package:gg_merge/src/util/manual_merge.dart';
 import 'package:gg_status_printer/gg_status_printer.dart';
 
 import '../helpers.dart';
@@ -398,6 +399,64 @@ void main() {
           messages.where((m) => m.contains('Please open and merge')),
           hasLength(1),
         );
+      });
+
+      group('onManualMerge', () {
+        final merges = <ManualMerge>[];
+        late WaitForMerge reporting;
+
+        setUp(() {
+          merges.clear();
+          reporting = WaitForMerge(
+            ggLog: ggLog,
+            processWrapper: processWrapper,
+            delay: (_) async {},
+            onManualMerge: merges.add,
+          );
+          stubOriginUrl('https://github.com/me/repo.git');
+          stubCurrentBranch('feature');
+        });
+
+        test('gets the pull request it asks to merge, once', () async {
+          const open =
+              '[{"state":"OPEN","url":"https://github.com/me/repo/pull/5"}]';
+          stubSequence('gh', 'list', [
+            ProcessResult(0, 0, open, ''),
+            ProcessResult(0, 0, open, ''),
+            ProcessResult(0, 0, '[{"state":"MERGED"}]', ''),
+          ]);
+
+          await reporting.get(directory: d, ggLog: ggLog);
+
+          expect(merges, [
+            (
+              url: 'https://github.com/me/repo/pull/5',
+              reason: 'the pull request has no auto-merge',
+            ),
+          ]);
+        });
+
+        test('gets no url when the provider reports none', () async {
+          stubSequence('gh', 'list', [
+            ProcessResult(0, 0, '[{"state":"OPEN"}]', ''),
+            ProcessResult(0, 0, '[{"state":"MERGED"}]', ''),
+          ]);
+
+          await reporting.get(directory: d, ggLog: ggLog);
+
+          expect(merges.single.url, isNull);
+        });
+
+        test('gets nothing for an auto-merge pull request', () async {
+          stubSequence('gh', 'list', [
+            ProcessResult(0, 0, '[{"state":"OPEN"}]', ''),
+            ProcessResult(0, 0, '[{"state":"MERGED"}]', ''),
+          ]);
+
+          await reporting.get(directory: d, ggLog: ggLog, autoMerge: true);
+
+          expect(merges, isEmpty);
+        });
       });
 
       test('uses the given branch instead of HEAD', () async {

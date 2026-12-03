@@ -16,6 +16,7 @@ import 'package:gg_status_printer/gg_status_printer.dart';
 
 import '../util/azure_urls.dart';
 import '../util/command_helpers.dart';
+import '../util/manual_merge.dart';
 import '../util/request_limit.dart';
 
 /// Performs a merge/pull-request on GitHub or Azure DevOps.
@@ -26,6 +27,7 @@ class MergeGit extends DirCommand<bool> {
     this._processWrapper = const GgProcessWrapper(),
     this._gitRetry = const GitRetry(),
     RequestLimit? pullRequestLimit,
+    this.onManualMerge,
     super.name = 'merge-git',
     super.description = 'Create a pull request, optionally automerged',
   }) : _pullRequestLimit = pullRequestLimit ?? RequestLimit.pullRequests {
@@ -33,6 +35,10 @@ class MergeGit extends DirCommand<bool> {
   }
 
   final GgProcessWrapper _processWrapper;
+
+  /// Learns about a pull request whose auto-merge the provider rejected —
+  /// the same pull request the warning in the log names.
+  final OnManualMerge? onManualMerge;
 
   /// Lets a pull request be created only when the provider takes one more:
   /// it counts the new pull requests of a client per minute and per hour.
@@ -112,8 +118,8 @@ class MergeGit extends DirCommand<bool> {
   /// GitHub's "Allow auto-merge" is off or `main` has no branch protection,
   /// or an Azure policy forbids the squash strategy) the PR stays open
   /// instead of failing — [WaitForMerge] still completes once the PR is
-  /// merged manually. On GitHub the reason is logged together with the
-  /// request to merge the PR manually.
+  /// merged manually. The reason is logged together with the request to
+  /// merge the PR manually, and handed to the `onManualMerge` callback.
   @override
   Future<bool> get({
     required Directory directory,
@@ -200,6 +206,7 @@ class MergeGit extends DirCommand<bool> {
     // to main.
     final branch = await _currentBranch(directory);
     final existingUrl = await _gitHubOpenPrUrl(directory, branch);
+    var url = existingUrl ?? '';
     if (existingUrl != null) {
       // Surface the PR page so its status can be monitored directly.
       final urlHint = existingUrl.isEmpty ? '' : ' ${blue(existingUrl)}';
@@ -237,8 +244,9 @@ class MergeGit extends DirCommand<bool> {
         throw Exception('gh pr create failed: ${result.stderr}');
       }
       // gh prints the PR url — surface it so its status can be monitored
-      // directly and a manual merge is one click away.
-      final url = result.stdout.toString().trim();
+      // directly and a manual merge is one click away. The url comes last;
+      // anything before it is a notice.
+      url = _lastLine(result.stdout.toString());
       if (url.isNotEmpty) {
         ggLog('${cDetail('Created pull request:')} ${blue(url)}');
       }
@@ -271,13 +279,17 @@ class MergeGit extends DirCommand<bool> {
       // merged manually. Without the warning the publish would seem to wait
       // for an auto-merge that never comes.
       if (result.exitCode != 0) {
-        final reason = result.stderr.toString().trim().split('\n').first;
+        final reason = _reason(result);
         ggLog(
           cWarn(
             'Auto-merge is not available: $reason\n'
             'Merge the pull request manually once its checks pass.',
           ),
         );
+        onManualMerge?.call((
+          url: url.isEmpty ? null : url,
+          reason: 'auto-merge is not available: $reason',
+        ));
       }
     }
   }
@@ -328,7 +340,8 @@ class MergeGit extends DirCommand<bool> {
   }) async {
     // The az cli must be installed.
     final branch = await _currentBranch(directory);
-    var prId = await _existingAzurePrId(directory, branch);
+    var pr = await _existingAzurePr(directory, branch);
+    var prId = pr?['pullRequestId']?.toString();
 
     if (prId != null) {
       ggLog(cDetail('✓ Reusing existing pull request !$prId for $branch.'));
@@ -356,42 +369,58 @@ class MergeGit extends DirCommand<bool> {
       if (result.exitCode != 0) {
         throw Exception('az repos pr create failed: ${result.stderr}');
       }
-      prId = _prIdFromCreateOutput(result.stdout.toString());
+      pr = _prFromCreateOutput(result.stdout.toString());
+      prId = pr?['pullRequestId']?.toString();
       if (prId != null) {
         ggLog(cDetail('✓ Created pull request !$prId for $branch.'));
       }
     }
 
     if (automerge) {
-      // Without the pull request id auto-complete cannot be set. Like a
-      // failing auto-merge on GitHub this is not an error: the PR stays open
-      // and [WaitForMerge] asks the user to merge it.
-      if (prId == null) {
+      // Like a failing auto-merge on GitHub, a pull request without
+      // auto-complete is not an error: it stays open for a manual merge.
+      // Without the pull request id auto-complete cannot even be set.
+      final reason = prId == null
+          ? 'the id of the new pull request could not be read'
+          : await _setAzureAutoComplete(
+              directory,
+              prId,
+              deleteSourceBranch: deleteSourceBranch,
+              message: message,
+            );
+      if (reason == null) {
         return;
       }
-      await _setAzureAutoComplete(
-        directory,
-        prId,
-        ggLog,
-        deleteSourceBranch: deleteSourceBranch,
-        message: message,
+      ggLog(
+        cWarn(
+          'Auto-complete is not available: $reason\n'
+          'Complete the pull request manually once its policies pass.',
+        ),
       );
+      onManualMerge?.call((
+        url: pr == null ? null : azurePullRequestWebUrl(pr),
+        reason: 'auto-complete is not available: $reason',
+      ));
     }
   }
 
-  /// Extracts the pullRequestId from `az repos pr create` JSON output.
-  /// An empty stdout throws the same [FormatException] as malformed JSON.
-  String? _prIdFromCreateOutput(String stdout) {
+  /// The pull request `az repos pr create` printed, or null when its output
+  /// holds none. An empty stdout throws the same [FormatException] as
+  /// malformed JSON.
+  Map<dynamic, dynamic>? _prFromCreateOutput(String stdout) {
     try {
       final decoded = jsonDecode(stdout.trim());
-      return decoded is Map ? decoded['pullRequestId']?.toString() : null;
+      return decoded is Map ? decoded : null;
     } on FormatException {
       return null;
     }
   }
 
-  /// Returns the id of an active Azure DevOps PR for [branch], or null.
-  Future<String?> _existingAzurePrId(Directory directory, String branch) async {
+  /// Returns the active Azure DevOps PR for [branch], or null.
+  Future<Map<dynamic, dynamic>?> _existingAzurePr(
+    Directory directory,
+    String branch,
+  ) async {
     final result = await _runAz(directory, [
       'repos',
       'pr',
@@ -420,24 +449,22 @@ class MergeGit extends DirCommand<bool> {
     if (decoded is List && decoded.isNotEmpty) {
       final first = decoded.first;
       if (first is Map && first['pullRequestId'] != null) {
-        return first['pullRequestId'].toString();
+        return first;
       }
     }
     return null;
   }
 
   /// Sets auto-complete on PR [id], always with the squash strategy and
-  /// [message] as the merge commit message. When the policy rejects it (e.g.
-  /// squash is forbidden) a warning is logged and the PR stays open for a
-  /// manual merge.
-  Future<void> _setAzureAutoComplete(
+  /// [message] as the merge commit message. Returns why the provider
+  /// rejected it (e.g. the policy forbids squash), or null when it is set.
+  Future<String?> _setAzureAutoComplete(
     Directory directory,
-    String id,
-    GgLog ggLog, {
+    String id, {
     required bool deleteSourceBranch,
     required String? message,
   }) async {
-    await _runAz(directory, [
+    final result = await _runAz(directory, [
       'repos',
       'pr',
       'update',
@@ -450,8 +477,28 @@ class MergeGit extends DirCommand<bool> {
       if (deleteSourceBranch) ...['--delete-source-branch', 'true'],
       if (message != null) ...['--merge-commit-message', message],
     ]);
-    // A failing auto-complete leaves the pull request open for a manual
-    // merge — [WaitForMerge] asks for it. No extra log needed here.
+    return result.exitCode == 0 ? null : _reason(result);
+  }
+
+  /// The last non-empty line of [output], or an empty string.
+  static String _lastLine(String output) => output
+      .split('\n')
+      .map((line) => line.trim())
+      .lastWhere((line) => line.isNotEmpty, orElse: () => '');
+
+  /// Why the failed [result] failed: the first `ERROR:` line of its stderr —
+  /// `az` writes warnings before it — else its first line, else its exit
+  /// code.
+  static String _reason(ProcessResult result) {
+    final lines = result.stderr
+        .toString()
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty);
+    return lines.firstWhere(
+      (line) => line.startsWith('ERROR:'),
+      orElse: () => lines.firstOrNull ?? 'it ended with ${result.exitCode}',
+    );
   }
 
   void _addArgs() {
